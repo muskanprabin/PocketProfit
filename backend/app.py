@@ -1,221 +1,192 @@
-from flask import Flask, request, jsonify
+from flask import Flask
 from flask_cors import CORS
-from flask_bcrypt import Bcrypt
-from models import db, User, Sale
-import datetime
+from flask_jwt_extended import JWTManager
+from extensions import db
+from config import Config
 
-app = Flask(__name__)
 
-# Configure CORS properly - allow both localhost and 127.0.0.1 for development
-CORS(app, 
-     resources={r"/api/*": {
-         "origins": ["http://localhost:3000", "http://127.0.0.1:3000"],
-         "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-         "allow_headers": ["Content-Type", "Authorization"]
-     }},
-     supports_credentials=True)
+def create_app():
+    app = Flask(__name__)
+    app.config.from_object(Config)
 
-# Database configuration
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///pocketprofit.db'
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+    CORS(app, origins=["http://localhost:5173"], supports_credentials=True)
+    db.init_app(app)
+    JWTManager(app)
 
-db.init_app(app)
-bcrypt = Bcrypt(app)
+    from routes.auth      import auth_bp
+    from routes.dashboard import dashboard_bp
+    from routes.sales     import sales_bp
+    from routes.expenses  import expenses_bp
+    from routes.inventory import inventory_bp
+    from routes.reports   import reports_bp
+    from routes.insights  import insights_bp
+    from routes.profile   import profile_bp
+    from routes.admin     import admin_bp, complaints_bp, track_bp
+    from routes.budgets   import budgets_bp          # ← NEW
 
-# Home route
-@app.route('/')
-def home():
-    return jsonify({
-        "message": "PocketProfit API",
-        "status": "active",
-        "endpoints": {
-            "register": "POST /api/register",
-            "login": "POST /api/login",
-            "users": "GET /api/users"
-        }
-    })
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(dashboard_bp)
+    app.register_blueprint(sales_bp)
+    app.register_blueprint(expenses_bp)
+    app.register_blueprint(inventory_bp)
+    app.register_blueprint(reports_bp)
+    app.register_blueprint(insights_bp)
+    app.register_blueprint(profile_bp)
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(complaints_bp)
+    app.register_blueprint(track_bp)
+    app.register_blueprint(budgets_bp)               # ← NEW
 
-# Register new user
-@app.route('/api/register', methods=['POST', 'OPTIONS'])
-def register():
-    if request.method == 'OPTIONS':
-        return '', 200  # Handle preflight requests
-    
+    with app.app_context():
+        db.create_all()
+        _run_migrations(app)
+
+    # ── Daily automated stock alert job ──────────────────────────────────────
+    # Runs every day at 07:00 Nepal time (UTC+5:45).
+    # Creates InventoryAlert rows for out-of-stock, low-stock and expiring items
+    # for ALL users — without any manual trigger needed.
+    # Safe to call multiple times; the scheduler is a singleton.
     try:
-        data = request.get_json()
-        print("Registration data received:", data)  # Debug
-        
-        # Check if user exists
-        existing_user = User.query.filter_by(email=data['email']).first()
-        if existing_user:
-            return jsonify({"error": "Email already registered"}), 400
-        
-        # Hash password
-        hashed_password = bcrypt.generate_password_hash(data['password']).decode('utf-8')
-        
-        # Create new user
-        new_user = User(
-            name=data['name'],
-            email=data['email'],
-            password=hashed_password,
-            business_type=data.get('business_type', 'street_vendor')
+        from utils.alert_scheduler import init_scheduler
+        init_scheduler(app)
+    except Exception as _sched_err:   # never crash the app if APScheduler missing
+        import logging
+        logging.getLogger(__name__).warning(
+            "alert_scheduler not started: %s — install APScheduler to enable.", _sched_err
         )
-        
-        db.session.add(new_user)
-        db.session.commit()
-        
-        return jsonify({
-            "message": "User created successfully",
-            "user": {
-                "id": new_user.id,
-                "name": new_user.name,
-                "email": new_user.email,
-                "business_type": new_user.business_type
-            }
-        }), 201
-        
-    except Exception as e:
-        print("Registration error:", str(e))  # Debug
-        return jsonify({"error": str(e)}), 400
 
-# Login user
-@app.route('/api/login', methods=['POST', 'OPTIONS'])
-def login():
-    if request.method == 'OPTIONS':
-        return '', 200  # Handle preflight requests
-    
-    try:
-        data = request.get_json()
-        print("Login attempt for:", data['email'])  # Debug
-        
-        # Find user
-        user = User.query.filter_by(email=data['email']).first()
-        
-        if not user:
-            return jsonify({"error": "Invalid email or password"}), 401
-        
-        # Check password
-        if bcrypt.check_password_hash(user.password, data['password']):
-            return jsonify({
-                "message": "Login successful",
-                "user": {
-                    "id": user.id,
-                    "name": user.name,
-                    "email": user.email,
-                    "business_type": user.business_type
-                }
-            }), 200
-        else:
-            return jsonify({"error": "Invalid email or password"}), 401
-            
-    except Exception as e:
-        print("Login error:", str(e))  # Debug
-        return jsonify({"error": str(e)}), 400
+    return app
 
-# Get all users (for testing)
-@app.route('/api/users', methods=['GET'])
-def get_users():
-    users = User.query.all()
-    return jsonify({
-        "users": [{
-            "id": user.id,
-            "name": user.name,
-            "email": user.email,
-            "business_type": user.business_type
-        } for user in users]
-    }), 200
 
-# Create a new sale
-@app.route('/api/sales', methods=['POST', 'OPTIONS'])
-def create_sale():
-    if request.method == 'OPTIONS':
-        return '', 200
-    
-    try:
-        data = request.get_json()
-        
-        # Validate required fields
-        required_fields = ['user_id', 'item_name', 'quantity', 'unit_price']
-        for field in required_fields:
-            if field not in data:
-                return jsonify({"error": f"Missing required field: {field}"}), 400
-        
-        # Calculate total
-        quantity = float(data['quantity'])
-        unit_price = float(data['unit_price'])
-        total = quantity * unit_price
-        
-        # Parse sale_date if provided, otherwise use today
-        sale_date = datetime.datetime.utcnow().date()
-        if 'sale_date' in data and data['sale_date']:
+def _run_migrations(app):
+    """
+    Safe, idempotent column-level migrations.
+    Runs on every startup — skips columns that already exist.
+    Add new columns here; never remove old ones.
+    """
+    from sqlalchemy import text, inspect
+    with app.app_context():
+        inspector = inspect(db.engine)
+
+        def add_col(table, column, definition):
             try:
-                sale_date = datetime.datetime.strptime(data['sale_date'], '%Y-%m-%d').date()
-            except ValueError:
-                return jsonify({"error": "Invalid date format. Use YYYY-MM-DD"}), 400
-        
-        # Create new sale
-        new_sale = Sale(
-            user_id=data['user_id'],
-            item_name=data['item_name'],
-            quantity=quantity,
-            unit_price=unit_price,
-            total=total,
-            sale_date=sale_date
-        )
-        
-        db.session.add(new_sale)
-        db.session.commit()
-        
-        return jsonify({
-            "message": "Sale recorded successfully",
-            "sale": {
-                "id": new_sale.id,
-                "item_name": new_sale.item_name,
-                "quantity": new_sale.quantity,
-                "unit_price": new_sale.unit_price,
-                "total": new_sale.total,
-                "sale_date": new_sale.sale_date.strftime('%Y-%m-%d'),
-                "created_at": new_sale.created_at.isoformat()
-            }
-        }), 201
-        
-    except Exception as e:
-        print("Sale creation error:", str(e))
-        db.session.rollback()
-        return jsonify({"error": str(e)}), 400
+                cols = [c['name'] for c in inspector.get_columns(table)]
+                if column not in cols:
+                    with db.engine.connect() as conn:
+                        conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {column} {definition}'))
+                        conn.commit()
+                    print(f"✅ Migration: added {table}.{column}")
+            except Exception as e:
+                print(f"⚠️  Migration skip {table}.{column}: {e}")
 
-# Get all sales for a user
-@app.route('/api/sales', methods=['GET'])
-def get_sales():
-    try:
-        user_id = request.args.get('user_id', type=int)
-        
-        if not user_id:
-            return jsonify({"error": "user_id parameter is required"}), 400
-        
-        # Query sales for the user, ordered by most recent first
-        sales = Sale.query.filter_by(user_id=user_id).order_by(Sale.created_at.desc()).all()
-        
-        return jsonify({
-            "sales": [{
-                "id": sale.id,
-                "item_name": sale.item_name,
-                "quantity": sale.quantity,
-                "unit_price": sale.unit_price,
-                "total": sale.total,
-                "sale_date": sale.sale_date.strftime('%Y-%m-%d'),
-                "created_at": sale.created_at.isoformat()
-            } for sale in sales]
-        }), 200
-        
-    except Exception as e:
-        print("Get sales error:", str(e))
-        return jsonify({"error": str(e)}), 400
+        def create_table_if_missing(create_sql):
+            try:
+                with db.engine.connect() as conn:
+                    conn.execute(text(create_sql))
+                    conn.commit()
+            except Exception:
+                pass  # table already exists — ignore
 
-# Initialize database
-with app.app_context():
-    db.create_all()
-    print("Database tables created")
+        def create_index_if_missing(idx_sql):
+            try:
+                with db.engine.connect() as conn:
+                    conn.execute(text(idx_sql))
+                    conn.commit()
+            except Exception:
+                pass
+
+        # ── users ──────────────────────────────────────────────────────────────
+        add_col('users', 'name',               'VARCHAR(120)')
+        add_col('users', 'business_name',      'VARCHAR(200)')
+        add_col('users', 'role',               "VARCHAR(50) DEFAULT 'street_vendor'")
+        add_col('users', 'created_at',         'TIMESTAMP WITH TIME ZONE DEFAULT NOW()')
+        # NEW: profile preferences (solo + street vendor)
+        add_col('users', 'language',           "VARCHAR(5) DEFAULT 'en'")
+        add_col('users', 'notification_prefs', "TEXT DEFAULT '{}'")
+
+        # ── sales ──────────────────────────────────────────────────────────────
+        add_col('sales', 'unit',               "VARCHAR(50) DEFAULT 'pcs'")
+        add_col('sales', 'cost_price',         'NUMERIC(10,2)')
+        add_col('sales', 'selling_price',      'NUMERIC(10,2)')
+        add_col('sales', 'total_cost',         'NUMERIC(12,2)')
+        add_col('sales', 'profit_margin',      'NUMERIC(6,2)')
+        add_col('sales', 'notes',              'TEXT')
+
+        # ── inventory ──────────────────────────────────────────────────────────
+        add_col('inventory', 'expiry_date',    'DATE')
+        add_col('inventory', 'cost_price',     'NUMERIC(10,2)')
+        add_col('inventory', 'selling_price',  'NUMERIC(10,2)')
+        add_col('inventory', 'reorder_level',  'NUMERIC(10,2) DEFAULT 5')
+        add_col('inventory', 'stock_value',    'NUMERIC(12,2)')
+        add_col('inventory', 'is_low_stock',   'BOOLEAN DEFAULT FALSE')
+        add_col('inventory', 'last_updated',   'TIMESTAMP WITH TIME ZONE DEFAULT NOW()')
+
+        # ── inventory_alerts ───────────────────────────────────────────────────
+        add_col('inventory_alerts', 'alert_type', "VARCHAR(50) DEFAULT 'low_stock'")
+        add_col('inventory_alerts', 'item_name',  'VARCHAR(200)')
+
+        # ── complaints (new table) ──────────────────────────────────────────────
+        create_table_if_missing("""
+            CREATE TABLE IF NOT EXISTS complaints (
+                id          SERIAL PRIMARY KEY,
+                user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title       VARCHAR(300) NOT NULL,
+                description TEXT NOT NULL,
+                category    VARCHAR(100) DEFAULT 'general',
+                status      VARCHAR(50)  DEFAULT 'open',
+                admin_notes TEXT,
+                created_at  TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                updated_at  TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+            )
+        """)
+
+        # ── feature_logs (new table) ────────────────────────────────────────────
+        create_table_if_missing("""
+            CREATE TABLE IF NOT EXISTS feature_logs (
+                id         SERIAL PRIMARY KEY,
+                user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                feature    VARCHAR(100) NOT NULL,
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+            )
+        """)
+        create_index_if_missing("CREATE INDEX IF NOT EXISTS idx_feature_logs_feature ON feature_logs(feature)")
+        create_index_if_missing("CREATE INDEX IF NOT EXISTS idx_feature_logs_user    ON feature_logs(user_id)")
+
+        # ── budgets (new table) ─────────────────────────────────────────────────
+        create_table_if_missing("""
+            CREATE TABLE IF NOT EXISTS budgets (
+                id            SERIAL PRIMARY KEY,
+                user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                category      VARCHAR(50) NOT NULL,
+                monthly_limit NUMERIC(12,2) NOT NULL,
+                created_at    TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                updated_at    TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                CONSTRAINT uq_user_category_budget UNIQUE (user_id, category)
+            )
+        """)
+
+        # ── ai_insights (new table) ─────────────────────────────────────────────
+        # Stores every insight shown to user + accept/reject decision
+        # Works for both street_vendor and solo_entrepreneur
+        create_table_if_missing("""
+            CREATE TABLE IF NOT EXISTS ai_insights (
+                id              SERIAL PRIMARY KEY,
+                user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title           VARCHAR(200),
+                type            VARCHAR(50),
+                confidence      VARCHAR(20),
+                confidence_pct  INTEGER,
+                description     TEXT,
+                action          TEXT,
+                decision        VARCHAR(20),
+                source          VARCHAR(20) DEFAULT 'rule',
+                created_at      TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                decided_at      TIMESTAMP WITH TIME ZONE
+            )
+        """)
+        create_index_if_missing("CREATE INDEX IF NOT EXISTS idx_ai_insights_user ON ai_insights(user_id)")
+
 
 if __name__ == '__main__':
+    app = create_app()
     app.run(debug=True, port=5000)
