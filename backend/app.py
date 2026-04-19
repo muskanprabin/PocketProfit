@@ -79,6 +79,16 @@ def _run_migrations(app):
             except Exception as e:
                 print(f"⚠️  Migration skip {table}.{column}: {e}")
 
+        def drop_not_null(table, column):
+            try:
+                with db.engine.connect() as conn:
+                    conn.execute(text(f'ALTER TABLE {table} ALTER COLUMN {column} DROP NOT NULL'))
+                    conn.commit()
+                print(f"✅ Migration: dropped NOT NULL on {table}.{column}")
+            except Exception as e:
+                # Might already be nullable or column missing
+                pass
+
         def create_table_if_missing(create_sql):
             try:
                 with db.engine.connect() as conn:
@@ -103,6 +113,8 @@ def _run_migrations(app):
         # NEW: profile preferences (solo + street vendor)
         add_col('users', 'language',           "VARCHAR(5) DEFAULT 'en'")
         add_col('users', 'notification_prefs', "TEXT DEFAULT '{}'")
+        add_col('users', 'reset_token',         'VARCHAR(100)')
+        add_col('users', 'reset_token_expires', 'TIMESTAMP')
 
         # ── sales ──────────────────────────────────────────────────────────────
         add_col('sales', 'unit',               "VARCHAR(50) DEFAULT 'pcs'")
@@ -111,6 +123,7 @@ def _run_migrations(app):
         add_col('sales', 'total_cost',         'NUMERIC(12,2)')
         add_col('sales', 'profit_margin',      'NUMERIC(6,2)')
         add_col('sales', 'notes',              'TEXT')
+        add_col('sales', 'photo_url',          'VARCHAR(500)')
 
         # ── inventory ──────────────────────────────────────────────────────────
         add_col('inventory', 'expiry_date',    'DATE')
@@ -185,6 +198,25 @@ def _run_migrations(app):
             )
         """)
         create_index_if_missing("CREATE INDEX IF NOT EXISTS idx_ai_insights_user ON ai_insights(user_id)")
+
+        # Column-level migrations for older ai_insights schemas.
+        # If the table existed before the AI_INSIGHTS/ai_insights feature was added,
+        # SQLAlchemy inserts can fail because columns don't exist yet.
+        add_col('ai_insights', 'title',          'VARCHAR(200)')
+        add_col('ai_insights', 'type',           'VARCHAR(50)')
+        add_col('ai_insights', 'confidence',     'VARCHAR(20)')
+        add_col('ai_insights', 'confidence_pct', 'INTEGER')
+        add_col('ai_insights', 'description',    'TEXT')
+        add_col('ai_insights', 'action',         'TEXT')
+        add_col('ai_insights', 'decision',       'VARCHAR(20)')
+        add_col('ai_insights', 'source',         "VARCHAR(20) DEFAULT 'rule'")
+        add_col('ai_insights', 'created_at',     'TIMESTAMP WITH TIME ZONE DEFAULT NOW()')
+        add_col('ai_insights', 'decided_at',     'TIMESTAMP WITH TIME ZONE')
+        
+        # Cleanup legacy NOT NULL constraints from older schemas (ERD Step 4 sync)
+        drop_not_null('ai_insights', 'insight_type')
+        drop_not_null('ai_insights', 'title')
+        drop_not_null('ai_insights', 'content')
 
 
 if __name__ == '__main__':

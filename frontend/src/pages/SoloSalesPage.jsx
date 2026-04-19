@@ -18,7 +18,7 @@ const DATE_OPTS = [
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
 const DAYS   = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
 
-const today   = () => new Date().toISOString().split('T')[0]
+const today   = () => new Date().toLocaleDateString('sv-SE')
 const fmtDate = d => new Date(d + 'T00:00:00').toLocaleDateString('en-NP', {
   weekday: 'short', month: 'short', day: 'numeric',
 })
@@ -493,6 +493,15 @@ function SalesContent() {
                                 </div>
                               ))}
                             </div>
+                            {s.photo_url && (
+                              <div style={{ marginBottom: 14 }}>
+                                <p style={{ margin: 0, fontSize: 10, color: SC.textSoft, fontWeight: 700, textTransform: 'uppercase', letterSpacing: .5 }}>Receipt / Photo</p>
+                                <img src={s.photo_url.startsWith('http') ? s.photo_url : `http://localhost:5000${s.photo_url}`} 
+                                  alt="Receipt" 
+                                  style={{ height: 60, borderRadius: 8, marginTop: 4, border: `1px solid ${SC.border}`, cursor: 'pointer' }}
+                                  onClick={() => window.open(s.photo_url.startsWith('http') ? s.photo_url : `http://localhost:5000${s.photo_url}`, '_blank')} />
+                              </div>
+                            )}
                             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                               <button onClick={e => { e.stopPropagation(); setEditItem(s); setShowForm(true) }}
                                 style={{ padding: '8px 16px', background: SC.tealLight, color: SC.tealDeep,
@@ -734,6 +743,7 @@ function SaleFormModal({ editItem, inventory, onClose, onSave }) {
   const [saving,   setSaving]   = useState(false)
   const [showDrop, setShowDrop] = useState(false)
   const [invInfo,  setInvInfo]  = useState(null)
+  const [photo,    setPhoto]    = useState(null)
   const dropRef = useRef(null)
 
   const qty     = parseFloat(form.quantity)      || 0
@@ -766,10 +776,18 @@ function SaleFormModal({ editItem, inventory, onClose, onSave }) {
     if (!sell || sell <= 0) return toast.error('Enter selling price')
     setSaving(true)
     try {
-      const payload = { product_name: form.product_name.trim(), quantity: qty, unit: form.unit,
-        cost_price: cost, selling_price: sell, notes: form.notes, transaction_date: form.transaction_date }
-      if (isEdit) { await api.put(`/api/sales/${editItem.id}`, payload); toast.success('Sale updated!') }
-      else        { await api.post('/api/sales', payload);               toast.success('Sale recorded! 🎉') }
+      const fd = new FormData()
+      fd.append('product_name', form.product_name.trim())
+      fd.append('quantity', qty)
+      fd.append('unit', form.unit)
+      fd.append('cost_price', cost)
+      fd.append('selling_price', sell)
+      fd.append('notes', form.notes)
+      fd.append('transaction_date', form.transaction_date)
+      if (photo) fd.append('photo', photo)
+
+      if (isEdit) { await api.put(`/api/sales/${editItem.id}`, fd); toast.success('Sale updated!') }
+      else        { await api.post('/api/sales', fd);               toast.success('Sale recorded! 🎉') }
       onSave()
     } catch (err) { toast.error(err?.response?.data?.error || 'Failed to save') }
     finally       { setSaving(false) }
@@ -907,6 +925,16 @@ function SaleFormModal({ editItem, inventory, onClose, onSave }) {
               <FieldLabel>Notes (optional)</FieldLabel>
               <Field value={form.notes} placeholder="Any extra details…"
                 onChange={v => setForm(p => ({ ...p, notes: v }))} />
+            </div>
+
+            <div>
+              <FieldLabel>Receipt / Photo (Optional)</FieldLabel>
+              <input type="file" accept="image/*" onChange={e => setPhoto(e.target.files[0])}
+                style={{ width: '100%', padding: '8px 10px', border: `1.5px dashed ${SC.border}`,
+                  borderRadius: 10, fontSize: 13, background: SC.bg, cursor: 'pointer', fontFamily: "'DM Sans',sans-serif" }} />
+              {editItem?.photo_url && !photo && (
+                <p style={{margin:'5px 0 0',fontSize:11,color:SC.teal,fontWeight:600}}>Current photo will be kept.</p>
+              )}
             </div>
 
             <button onClick={submit} disabled={saving}

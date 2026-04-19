@@ -126,7 +126,7 @@ const fmt = n =>
 const fmtK = n =>
   n >= 1_000_000 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n || 0))
 
-const todayStr = () => new Date().toISOString().split('T')[0]
+const todayStr = () => new Date().toLocaleDateString('sv-SE')
 
 const fmtDateLabel = d =>
   new Date(d + 'T00:00:00').toLocaleDateString('en-NP', { weekday: 'short', month: 'short', day: 'numeric' })
@@ -520,7 +520,7 @@ export default function SalesPage() {
           <div className="anim-fade">
             {loading
               ? [1, 2, 3].map(i => (
-                  <div key={i} className="card" style={{ padding: '14px 16px', marginBottom: 10, animationDelay: `${i * 60}ms` }} className="card anim-up">
+                  <div key={i} style={{ padding: '14px 16px', marginBottom: 10, animationDelay: `${i * 60}ms` }} className="card anim-up">
                     <div style={{ height: 14, background: T.light, borderRadius: 8, width: '40%', marginBottom: 8 }} />
                     <div style={{ height: 11, background: T.light, borderRadius: 8, width: '60%' }} />
                   </div>

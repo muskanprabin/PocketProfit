@@ -181,9 +181,9 @@ export default function LoginPage() {
                   onChange={handleChange} className="lp-check" />
                 <span style={{fontSize:13,color:'#92400E'}}>Remember me</span>
               </label>
-              <button type="button" style={{background:'none',border:'none',cursor:'pointer',fontSize:13,color:'#D97706',fontWeight:600,fontFamily:"'DM Sans',sans-serif"}}>
+              <Link to="/forgot-password" style={{background:'none',border:'none',cursor:'pointer',fontSize:13,color:'#D97706',fontWeight:600,fontFamily:"'DM Sans',sans-serif",textDecoration:'none'}}>
                 Forgot password?
-              </button>
+              </Link>
             </div>
             <button type="submit" disabled={loading} className="lp-btn">
               {loading ? <><span className="lp-spin"/>Signing in...</> : <>Sign In <span style={{fontSize:17}}>&#8594;</span></>}

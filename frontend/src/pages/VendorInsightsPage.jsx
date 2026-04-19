@@ -11,11 +11,13 @@ const TYPE_CFG = {
   product:  { icon:'🏆', col:C.orange,  bg:C.orangeL   },
   warning:  { icon:'⚠️', col:C.orange,  bg:C.orangeL   },
   tip:      { icon:'💡', col:C.amber,   bg:C.amberL    },
+  pricing:  { icon:'🎯', col:C.sky,     bg:C.skyL      },
+  forecast: { icon:'🔮', col:C.emerald, bg:C.emeraldL  },
 }
 
 const ACTION_COLOR = { raise:'#dc2626', lower:'#2563eb', keep:'#059669' }
 const ACTION_LABEL_EN = { raise:'Raise Price', lower:'Lower Price', keep:'Price OK' }
-const ACTION_LABEL_NE = { raise:'मूल्य बढाउनुहोस्', lower:'मूल्य घटाउनुहोस्', keep:'मूल्य ठीक छ' }
+const ACTION_LABEL_NP = { raise:'मूल्य बढाउनुहोस्', lower:'मूल्य घटाउनुहोस्', keep:'मूल्य ठीक छ' }
 
 export default function VendorInsightsPage() {
   return <VendorLayout title="AI Tips"><InsightsContent /></VendorLayout>
@@ -28,7 +30,7 @@ function InsightsContent() {
   const [tipsLoad,  setTipsLoad]  = useState(true)
   const [loading,   setLoading]   = useState(false)
   const [source,    setSource]    = useState(null)
-  const [lang,      setLang]      = useState('en')    // 'en' | 'ne'
+  const [lang,      setLang]      = useState('en')    // 'en' | 'np'
 
   // Load quick tips whenever lang changes
   const loadTips = useCallback(async (l) => {
@@ -49,19 +51,19 @@ function InsightsContent() {
       const r = await api.get('/api/insights', { params: { lang } })
       setInsights(r.data)
       setSource(r.data.source)
-      const msg = lang === 'ne'
+      const msg = lang === 'np'
         ? (r.data.source === 'ai' ? '✨ AI सुझाव तयार!' : '📊 स्मार्ट विश्लेषण तयार!')
         : (r.data.source === 'ai' ? '✨ AI insights ready!' : '📊 Smart analysis ready!')
       toast.success(msg)
     } catch {
-      toast.error(lang === 'ne' ? 'सुझाव लोड गर्न सकिएन' : 'Failed to generate insights')
+      toast.error(lang === 'np' ? 'सुझाव लोड गर्न सकिएन' : 'Failed to generate insights')
     } finally {
       setLoading(false)
     }
   }
 
   const biz = insights?.business_data || {}
-  const ne  = lang === 'ne'
+  const ne  = lang === 'np'
 
   return (
     <div className="vl-fade">
@@ -77,7 +79,7 @@ function InsightsContent() {
         <div style={{display:'flex',gap:0,border:`1.5px solid ${C.border}`,borderRadius:10,overflow:'hidden'}}>
           {[
             { v:'en', label:'English' },
-            { v:'ne', label:'नेपाली'  },
+            { v:'np', label:'नेपाली'  },
           ].map(l => (
             <button key={l.v} onClick={() => setLang(l.v)}
               style={{
@@ -219,7 +221,9 @@ function InsightsContent() {
             {ne ? `${insights.insights.length} व्यक्तिगत सुझाव` : `${insights.insights.length} Personalised Insights`}
           </p>
           <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(280px,1fr))',gap:14}}>
-            {insights.insights.map((ins, i) => {
+            {insights.insights
+              .filter(ins => ins.type !== 'pricing')
+              .map((ins, i) => {
               const cfg = TYPE_CFG[ins.type] || TYPE_CFG.tip
               return (
                 <div key={i} style={{background:cfg.bg,border:`1px solid ${cfg.col}22`,
@@ -271,7 +275,7 @@ function InsightsContent() {
           <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(260px,1fr))',gap:12}}>
             {insights.pricing.map((p, i) => {
               const col = ACTION_COLOR[p.action] || C.amber
-              const lbl = ne ? ACTION_LABEL_NE[p.action] : ACTION_LABEL_EN[p.action]
+              const lbl = ne ? ACTION_LABEL_NP[p.action] : ACTION_LABEL_EN[p.action]
               return (
                 <div key={i} style={{
                   background:'#fff',borderRadius:14,padding:'16px 18px',

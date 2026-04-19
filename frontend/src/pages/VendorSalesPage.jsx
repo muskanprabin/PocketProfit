@@ -73,7 +73,18 @@ function SalesContent() {
         api.get('/api/inventory'),
       ])
       setSales(sRes.data.sales || [])
-      setSummary(sRes.data.summary || {})
+      // Backend returns:
+      // summary.total_revenue, summary.total_profit, summary.total_cost, and root "total" count
+      const totalRevenue = sRes.data.summary?.total_revenue ?? 0
+      const totalProfit  = sRes.data.summary?.total_profit  ?? 0
+      const totalCount   = sRes.data.total ?? 0
+      const avgMargin    = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0
+      setSummary({
+        revenue: totalRevenue,
+        profit: totalProfit,
+        count: totalCount,
+        avg_margin: avgMargin,
+      })
       setInventory(iRes.data.inventory || [])
     } catch { toast.error('Failed to load sales') }
     finally { setLoading(false) }
@@ -367,7 +378,7 @@ function SaleFormModal({ editItem, inventory, onClose, onSave, refreshBadge = as
     cost_price:       editItem?.cost_price       || '',
     selling_price:    editItem?.selling_price    || '',
     notes:            editItem?.notes            || '',
-    transaction_date: editItem?.transaction_date || new Date().toISOString().split('T')[0],
+    transaction_date: editItem?.transaction_date || new Date().toLocaleDateString('sv-SE'),
   })
   const [saving,      setSaving]      = useState(false)
   const [showDrop,    setShowDrop]    = useState(false)

@@ -125,12 +125,20 @@ function InsightsTab() {
   const [loading,   setLoading]   = useState(false)
   const [source,    setSource]    = useState(null)
   const [accepted,  setAccepted]  = useState({})   // id → 'accepted'|'rejected'
+  const [explore,   setExplore]   = useState(null)
   const [activeType,setActiveType]= useState('all')
 
   // Load cached tips on mount
   useEffect(() => {
     api.get('/api/insights/tips').then(r => {
-      if (r.data?.insights) { setInsights(r.data); setSource(r.data.source||'rule') }
+      if (r.data?.tips) {
+        setInsights({
+          insights: r.data.tips,
+          source:   r.data.source || 'rule',
+          overall_health: 'average',
+        })
+        setSource(r.data.source || 'rule')
+      }
     }).catch(() => {})
   }, [])
 
@@ -142,24 +150,52 @@ function InsightsTab() {
       setSource(r.data.source)
       setAccepted({})
       toast.success(r.data.source==='ai' ? '✨ AI insights ready!' : '📊 Smart analysis ready!')
-    } catch {
-      // Fallback: show rule-based tips
-      setInsights({ insights: FALLBACK_TIPS, source:'rule', overall_health:'average' })
-      setSource('rule')
-      toast('📊 Showing built-in business tips (AI unavailable)', { icon:'ℹ️' })
+    } catch (err) {
+      // If /api/insights fails, we still want history to be persisted.
+      // /api/insights/tips is simpler and (importantly) saves to DB too.
+      try {
+        const tr = await api.get('/api/insights/tips')
+        const finalTips = (tr.data?.tips || FALLBACK_TIPS).map((t, idx) => ({
+          ...t,
+          id: t.id || `fallback-${idx}` // Ensure even fallback tips have a temporary ID for local state
+        }))
+
+        setInsights({
+          insights: finalTips,
+          source: tr.data?.source || 'rule',
+          overall_health: 'average',
+        })
+        setSource(tr.data?.source || 'rule')
+        toast('📋 Showing saved rule-based tips', { icon:'ℹ️' })
+      } catch {
+        // Last resort: show built-in hardcoded tips
+        const fallbackWithIds = FALLBACK_TIPS.map((t, idx) => ({ ...t, id: `fallback-${idx}` }))
+        setInsights({ insights: fallbackWithIds, source:'rule', overall_health:'average' })
+        setSource('rule')
+        toast('📊 Showing built-in business tips (saving may be unavailable)', { icon:'ℹ️' })
+      }
     } finally { setLoading(false) }
   }
 
-  const handleFeedback = async (idx, decision, insight) => {
-    setAccepted(p => ({ ...p, [idx]: decision }))
+  const handleFeedback = async (decision, insight) => {
+    const id = insight?.id
+    if (!id) {
+      toast.error('This recommendation cannot be saved (missing id).')
+      return
+    }
+
+    setAccepted(p => ({ ...p, [id]: decision }))
     try {
       await api.post('/api/insights/feedback', {
-        title:    insight.title,
-        type:     insight.type,
-        decision,
+        id:         id,
+        title:      insight.title,
+        type:       insight.type,
+        decision:  decision,
         confidence: insight.confidence,
       })
-    } catch {} // silent — feedback is best-effort
+    } catch {
+      toast.error('Could not save feedback. Please try again.')
+    }
     toast(decision==='accepted' ? '✅ Recommendation accepted' : '👍 Dismissed — noted for future', { duration:2000 })
   }
 
@@ -280,7 +316,8 @@ function InsightsTab() {
               const cfg  = TYPE_CFG[ins.type] || TYPE_CFG.tip
               const conf = CONF_META[ins.confidence] || CONF_META.medium
               const pct  = ins.confidence_pct || (ins.confidence==='high'?85:ins.confidence==='medium'?65:45)
-              const dec  = accepted[i]
+              const dec  = ins?.id ? accepted[ins.id] : undefined
+              const canSave = !!ins?.id
 
               return (
                 <div key={i} className="si-ins"
@@ -347,29 +384,52 @@ function InsightsTab() {
                   {/* Accept / Reject buttons */}
                   {!dec ? (
                     <div className="si-accept-bar">
-                      <button onClick={()=>handleFeedback(i,'accepted',ins)}
+                      <button
+                        onClick={()=>handleFeedback('accepted',ins)}
+                        disabled={!canSave}
                         style={{ flex:1, padding:'8px 12px', background:SC.tealDeep, color:'#fff',
                           border:'none', borderRadius:9, fontSize:12, fontWeight:700,
-                          cursor:'pointer', fontFamily:"'DM Sans',sans-serif",
+                          opacity:canSave?1:0.6, cursor:canSave?'pointer':'not-allowed',
+                          fontFamily:"'DM Sans',sans-serif",
                           display:'flex', alignItems:'center', justifyContent:'center', gap:5 }}>
                         ✅ Accept
                       </button>
-                      <button onClick={()=>handleFeedback(i,'rejected',ins)}
+                      <button
+                        onClick={()=>handleFeedback('rejected',ins)}
+                        disabled={!canSave}
                         style={{ flex:1, padding:'8px 12px', background:'rgba(255,255,255,.7)',
                           color:SC.textMid, border:`1px solid ${SC.border}`, borderRadius:9,
                           fontSize:12, fontWeight:700, cursor:'pointer',
+                          opacity:canSave?1:0.6, cursor:canSave?'pointer':'not-allowed',
                           fontFamily:"'DM Sans',sans-serif" }}>
                         ✕ Dismiss
                       </button>
+                      <button onClick={()=>setExplore(ins)}
+                        style={{ flex:1, padding:'8px 12px', background:'#fff',
+                          color:SC.tealDeep, border:`1px solid ${SC.teal}44`, borderRadius:9,
+                          fontSize:12, fontWeight:700, cursor:'pointer',
+                          fontFamily:"'DM Sans',sans-serif" }}>
+                        🔎 Explore
+                      </button>
                     </div>
                   ) : (
-                    <button onClick={()=>setAccepted(p=>({...p,[i]:undefined}))}
-                      style={{ width:'100%', padding:'7px', background:'transparent',
-                        color:SC.textSoft, border:`1px dashed ${SC.border}`, borderRadius:9,
-                        fontSize:11, fontWeight:600, cursor:'pointer',
-                        fontFamily:"'DM Sans',sans-serif" }}>
-                      Undo
-                    </button>
+                    <div style={{ display:'flex', gap:8, marginTop:12 }}>
+                      <button
+                        onClick={()=>setAccepted(p => { const n = { ...p }; delete n[ins.id]; return n })}
+                        style={{ flex:1, padding:'7px 12px', background:'transparent',
+                          color:SC.textSoft, border:`1px dashed ${SC.border}`, borderRadius:9,
+                          fontSize:11, fontWeight:600, cursor:'pointer',
+                          fontFamily:"'DM Sans',sans-serif" }}>
+                        Undo
+                      </button>
+                      <button onClick={()=>setExplore(ins)}
+                        style={{ flex:1, padding:'7px 12px', background:'#fff',
+                          color:SC.tealDeep, border:`1px solid ${SC.teal}44`, borderRadius:9,
+                          fontSize:11, fontWeight:700, cursor:'pointer',
+                          fontFamily:"'DM Sans',sans-serif" }}>
+                        🔎 Explore
+                      </button>
+                    </div>
                   )}
                 </div>
               )
@@ -431,6 +491,89 @@ function InsightsTab() {
             ? '✨ Powered by Llama 3.2 via Ollama · Tap Accept/Dismiss to train your preferences'
             : '📋 Rule-based tips · Tap Generate for full AI insights'}
         </p>
+      )}
+
+      {/* Explore modal (Chapter 4: accept/dismiss/explore) */}
+      {explore && (
+        <div
+          onClick={()=>setExplore(null)}
+          style={{
+            position:'fixed', inset:0, zIndex:9999,
+            background:'rgba(0,0,0,.45)', backdropFilter:'blur(3px)',
+            display:'flex', alignItems:'center', justifyContent:'center',
+            padding:'18px'
+          }}>
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              width:'min(720px, 96vw)', maxHeight:'86vh', overflowY:'auto',
+              background:'#fff', borderRadius:18, boxShadow:'0 24px 64px rgba(0,0,0,.22)',
+              padding:18
+            }}>
+            {(() => {
+              const mCfg = TYPE_CFG[explore.type] || TYPE_CFG.tip
+              const mConf = CONF_META[explore.confidence] || CONF_META.medium
+              const mPct = explore.confidence_pct || (explore.confidence==='high'?85:explore.confidence==='medium'?65:45)
+
+              return (
+                <>
+                  <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', gap:12, marginBottom:12 }}>
+                    <div style={{ flex:1 }}>
+                      <h3 style={{ margin:0, fontSize:16, fontWeight:900, color:SC.tealDeep }}>{explore.title}</h3>
+                      <div style={{ display:'flex', gap:8, flexWrap:'wrap', marginTop:8, alignItems:'center' }}>
+                        <span style={{ fontSize:9, fontWeight:800, padding:'2px 8px', borderRadius:99,
+                          background:'rgba(0,0,0,.03)', color:mCfg.col, textTransform:'uppercase', letterSpacing:.5 }}>
+                          {explore.type}
+                        </span>
+                        <span style={{ fontSize:9, fontWeight:800, padding:'2px 8px', borderRadius:99,
+                          background:mConf.bg, color:mConf.col }}>
+                          {mConf.label} · {mPct}%
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={()=>setExplore(null)}
+                      style={{ width:32, height:32, borderRadius:'50%', border:`1px solid ${SC.border}`,
+                        background:SC.white, cursor:'pointer', fontWeight:900, color:SC.textMid }}>
+                      ✕
+                    </button>
+                  </div>
+
+                  {explore.description && (
+                    <p style={{ margin:'8px 0 12px', color:SC.textMid, fontSize:13, lineHeight:1.8 }}>
+                      {explore.description}
+                    </p>
+                  )}
+
+                  {explore.action && (
+                    <div style={{
+                      background:'rgba(13,148,136,.06)',
+                      border:`1px solid ${SC.teal}33`,
+                      borderRadius:12, padding:'10px 12px',
+                      marginBottom:12
+                    }}>
+                      <p style={{ margin:0, fontSize:12, color:SC.text, fontWeight:800 }}>
+                        👉 Recommended action
+                      </p>
+                      <p style={{ margin:'4px 0 0', fontSize:12, color:SC.textMid, lineHeight:1.7 }}>
+                        {explore.action}
+                      </p>
+                    </div>
+                  )}
+
+                  <div style={{ background:SC.tealPale, border:`1px solid ${SC.tealLight}`, borderRadius:12, padding:'10px 12px' }}>
+                    <p style={{ margin:0, fontSize:12, color:SC.tealDeep, fontWeight:800 }}>
+                      Next step
+                    </p>
+                    <p style={{ margin:'4px 0 0', fontSize:12, color:SC.textSoft, lineHeight:1.7 }}>
+                      Use Accept or Dismiss on the card to save feedback to <code>AI_INSIGHTS</code>. Your preferences will be used in future AI generations.
+                    </p>
+                  </div>
+                </>
+              )
+            })()}
+          </div>
+        </div>
       )}
     </div>
   )

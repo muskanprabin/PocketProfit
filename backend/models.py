@@ -14,8 +14,10 @@ class User(db.Model):
     password_hash = db.Column(db.String(256), nullable=False)
     business_name = db.Column(db.String(200))
     role          = db.Column(db.String(50),  default='street_vendor')
-    is_active     = db.Column(db.Boolean,     default=True)
-    created_at    = db.Column(db.DateTime,    default=lambda: datetime.now(timezone.utc))
+    is_active           = db.Column(db.Boolean,     default=True)
+    created_at          = db.Column(db.DateTime,    default=lambda: datetime.now(timezone.utc))
+    reset_token         = db.Column(db.String(100), unique=True, nullable=True)
+    reset_token_expires = db.Column(db.DateTime,    nullable=True)
 
     # ── NEW: added for SoloProfilePage preferences tab ────────────────────────
     # Works for both roles — street_vendor can also store language/notif prefs
@@ -60,6 +62,7 @@ class Sale(db.Model):
     profit_margin    = db.Column(db.Numeric(6,  2))
     transaction_date = db.Column(db.Date,           nullable=False)
     notes            = db.Column(db.Text)
+    photo_url        = db.Column(db.String(500))
     created_at       = db.Column(db.DateTime,       default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self):
@@ -76,6 +79,7 @@ class Sale(db.Model):
             'profit_margin':    float(self.profit_margin or 0),
             'transaction_date': str(self.transaction_date),
             'notes':            self.notes or '',
+            'photo_url':        self.photo_url,
         }
 
 

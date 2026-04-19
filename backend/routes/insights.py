@@ -1,4 +1,5 @@
 from flask import Blueprint, jsonify, request
+from typing import Optional
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from extensions import db
 from models import Sale, Expense, Inventory, User, AIInsight
@@ -16,7 +17,7 @@ except ImportError:
 
 insights_bp = Blueprint("insights", __name__, url_prefix="/api/insights")
 
-SUPPORTED_LANGS = {"en", "ne"}
+SUPPORTED_LANGS = {"en", "np"}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -25,6 +26,29 @@ SUPPORTED_LANGS = {"en", "ne"}
 
 def _confidence_pct(label):
     return {"high": 87, "medium": 64, "low": 41}.get(label, 64)
+
+
+def _save_insight(user_id: int, insight_data: dict, source: str = "rule") -> Optional[int]:
+    """Saves a generated insight to the DB and returns the ID."""
+    try:
+        record = AIInsight(
+            user_id        = user_id,
+            title          = insight_data.get("title", ""),
+            type           = insight_data.get("type", "tip"),
+            confidence     = insight_data.get("confidence", "medium"),
+            confidence_pct = _confidence_pct(insight_data.get("confidence", "medium")),
+            description    = insight_data.get("description", ""),
+            action         = insight_data.get("action", ""),
+            source         = source,
+            created_at     = datetime.now(timezone.utc)
+        )
+        db.session.add(record)
+        db.session.commit()
+        return record.id
+    except Exception as e:
+        log.error("Failed to save insight: %s", e)
+        db.session.rollback()
+        return None
 
 
 def gather_business_data(user_id: int) -> dict:
@@ -134,11 +158,11 @@ def gather_business_data(user_id: int) -> dict:
 def generate_plain_tips(data: dict, lang: str = "en") -> list[dict]:
     """
     Returns friendly, plain-language tips referencing actual product/category names.
-    lang = 'en' | 'ne'
+    lang = 'en' | 'np'
     """
     tips: list[dict] = []
 
-    if lang == "ne":
+    if lang == "np":
         # ── NEPALI ─────────────────────────────────────────────────────────
 
         # Sold-out / low-stock product tip
@@ -256,13 +280,14 @@ def generate_plain_tips(data: dict, lang: str = "en") -> list[dict]:
             unit = ""
             if data["top_products"]:
                 unit = data["top_products"][0].get("unit", "")
+            qty_str = f" — {best['qty']:.0f} {unit}" if unit else ""
             tips.append({
                 "icon": "🔥",
                 "title": f"{best['name']} is your hot seller this week",
                 "description": (
                     f"You sold {best['name']} {best['times']} time"
                     f"{'s' if best['times']>1 else ''} this week"
-                    f"{f' — {best[\"qty\"]:.0f} {unit}' if unit else ''}. "
+                    f"{qty_str}. "
                     f"Make sure you have enough stock to keep up."
                 ),
                 "action": f"Check {best['name']} stock levels now.",
@@ -355,7 +380,7 @@ def generate_pricing_suggestions(data: dict, lang: str = "en") -> list[dict]:
         sell   = item["sell"]
         margin = item["margin"]
 
-        if lang == "ne":
+        if lang == "np":
             if margin < TARGET_LOW:
                 # suggest price to hit 25% margin
                 suggested = round(cost / (1 - 0.25))
@@ -465,12 +490,127 @@ def generate_pricing_suggestions(data: dict, lang: str = "en") -> list[dict]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Pricing/Forecast cards for the Solo "Full AI Insights Panel"
+# These are appended to the main `insights` list so:
+# - History can show them via AI_INSIGHTS/ai_insights table
+# - The frontend can render accept/reject using the same card UI
+# ─────────────────────────────────────────────────────────────────────────────
+def _pricing_action_sentence(s: dict, lang: str) -> str:
+    item = s.get("item", "")
+    suggested = s.get("suggested")
+    current_sell = s.get("current_sell")
+    action = s.get("action")
+
+    if lang == "np":
+        if action == "raise":
+            return f"{item} को मूल्य आज NPR {suggested:,.0f} मा बढाउनुहोस्।"
+        if action == "lower":
+            return f"{item} को मूल्य आज NPR {suggested:,.0f} मा घटाउने विचार गर्नुहोस्।"
+        return f"{item} को मूल्य अहिले नै ठीक छ — आज नबदल्नुहोस्।"
+
+    # English
+    if action == "raise":
+        return f"Raise {item} price today to NPR {suggested:,.0f}."
+    if action == "lower":
+        return f"Lower {item} price today to NPR {suggested:,.0f}."
+    return f"Keep {item} price unchanged today (NPR {current_sell:,.0f})."
+
+
+def convert_pricing_suggestions_to_insights(pricing_suggestions: list[dict], lang: str = "en") -> list[dict]:
+    insights: list[dict] = []
+    for s in pricing_suggestions:
+        insights.append({
+            "type": "pricing",
+            "title": s.get("title", "Pricing recommendation"),
+            "description": s.get("description", ""),
+            "action": _pricing_action_sentence(s, lang=lang),
+            "confidence": s.get("confidence", "medium"),
+        })
+    return insights
+
+
+def generate_forecast_insights(data: dict, lang: str = "en") -> list[dict]:
+    """
+    Demand forecasting (rule-based):
+    - Uses last 7 days (week_products) as a proxy for next-week demand
+    - Uses this month performance (top_products) as a proxy for next-month demand
+    """
+    insights: list[dict] = []
+
+    # Next-week demand proxy from "sold this week" top products
+    if data.get("week_products"):
+        best = data["week_products"][0]
+        times = int(best.get("times", 0) or 0)
+        unit = data.get("top_products", [{}])[0].get("unit", "pcs")
+
+        conf = "high" if times >= 3 else "medium" if times >= 2 else "low"
+
+        if lang == "np":
+            insights.append({
+                "type": "forecast",
+                "confidence": conf,
+                "title": f"{best['name']} ले अर्को हप्ता राम्रो बिक्री गर्नेछ",
+                "description": (
+                    f"यो हप्ता {best['name']} {times} पटक बिक्री भयो। "
+                    f"अर्को हप्ता माग बढ्न सक्छ, त्यसैले स्टक सकिन नदिनुहोस्।"
+                ),
+                "action": f"अर्को हप्ताअघि {best['name']} रिस्टक गर्नुहोस्।",
+            })
+        else:
+            insights.append({
+                "type": "forecast",
+                "confidence": conf,
+                "title": f"{best['name']} looks set to sell more next week",
+                "description": (
+                    f"You sold {best['name']} {times} time{'s' if times != 1 else ''} this week. "
+                    f"Keep it well stocked so demand doesn't meet zero inventory."
+                ),
+                "action": f"Restock {best['name']} before next week.",
+            })
+
+    # Next-month demand proxy from star product this month
+    if data.get("top_products"):
+        best = data["top_products"][0]
+        revenue = best.get("revenue", 0) or 0
+        margin = best.get("margin", 0) or 0
+        g = data.get("revenue_growth")
+        conf = "high" if (g is not None and g >= 10) or revenue > 0 else "medium"
+        if revenue > 0 and margin < 20:
+            conf = "medium"  # lower confidence if margin is weak
+
+        if lang == "np":
+            insights.append({
+                "type": "forecast",
+                "confidence": conf,
+                "title": f"यो महिनाको स्टार उत्पादन: {best['name']}",
+                "description": (
+                    f"{best['name']} ले यस महिना NPR {revenue:,.0f} आम्दानी ल्यायो। "
+                    f"अर्को महिना पनि यही उत्पादन टिकाइ राख्दा बिक्री निरन्तर रहने सम्भावना छ।"
+                ),
+                "action": f"{best['name']} सधैं स्टकमा राख्नुहोस् र माग अनुसार रिस्टक गर्नुहोस्।",
+            })
+        else:
+            insights.append({
+                "type": "forecast",
+                "confidence": conf,
+                "title": f"Your star product is poised for next month",
+                "description": (
+                    f"{best['name']} is your top performer this month (NPR {revenue:,.0f} revenue). "
+                    f"Keep it consistently stocked so demand can keep converting into sales."
+                ),
+                "action": f"Ensure {best['name']} is well-stocked for next month.",
+            })
+
+    return insights[:2]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Rule-based insight cards
 # ─────────────────────────────────────────────────────────────────────────────
 def rule_based_insights(data: dict, lang: str = "en") -> dict:
     insights: list = []
 
-    if lang == "ne":
+    if lang == "np":
         # Nepali versions of the main insight cards
         g = data["revenue_growth"]
         if g is not None:
@@ -634,7 +774,13 @@ def rule_based_insights(data: dict, lang: str = "en") -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 # AI prompt builder
 # ─────────────────────────────────────────────────────────────────────────────
-def build_prompt(data: dict, user_name: str, lang: str = "en") -> str:
+def build_prompt(
+    data: dict,
+    user_name: str,
+    lang: str = "en",
+    accepted_types: Optional[list[str]] = None,
+    rejected_types: Optional[list[str]] = None,
+) -> str:
     top_prods = "\n".join(
         f"  - {p['name']}: NPR {p['revenue']:,.0f} revenue, NPR {p['profit']:,.0f} profit, {p['margin']}% margin"
         for p in data["top_products"]
@@ -648,9 +794,20 @@ def build_prompt(data: dict, user_name: str, lang: str = "en") -> str:
     lang_instruction = (
         "Respond ENTIRELY in Nepali language (Devanagari script). "
         "All titles, descriptions and actions must be in Nepali."
-        if lang == "ne" else
+        if lang == "np" else
         "Respond in clear, friendly English. Avoid jargon — write like a helpful friend, not a spreadsheet."
     )
+
+    accepted_types = accepted_types or []
+    rejected_types = rejected_types or []
+
+    pref_block = ""
+    if accepted_types or rejected_types:
+        pref_block = "\nUser preference (from accept/reject feedback):\n"
+        if accepted_types:
+            pref_block += f"- Prefer types: {', '.join(accepted_types)}\n"
+        if rejected_types:
+            pref_block += f"- Avoid types: {', '.join(rejected_types)}\n"
 
     return f"""You are a friendly business advisor for small vendors in Nepal.
 {lang_instruction}
@@ -672,11 +829,13 @@ EXPENSES:
 
 LOW STOCK: {low_stock_text}
 
+{pref_block}
+
 Return ONLY valid JSON (no markdown, no extra text):
 {{
   "insights": [
     {{
-      "type": "revenue|profit|expense|inventory|product|warning|tip",
+      "type": "revenue|profit|expense|inventory|product|warning|tip|pricing|forecast",
       "title": "Short title, max 8 words",
       "description": "2-3 sentences. Name the specific product or category. Be conversational.",
       "confidence": "high|medium|low",
@@ -705,10 +864,51 @@ def get_insights():
         data = gather_business_data(user_id)
         name = (user.name or "Business Owner") if user else "Business Owner"
 
+        # Feedback conditioning (Chapter 4: accept/reject should improve AI)
+        # We only pass types; pricing/forecast recommendations are also saved as AIInsights.
+        accepted_types = [
+            r.type for r in (
+                AIInsight.query
+                .filter_by(user_id=user_id, decision="accepted")
+                .order_by(AIInsight.decided_at.desc())
+                .limit(15)
+                .all()
+            )
+            if r.type
+        ]
+        rejected_types = [
+            r.type for r in (
+                AIInsight.query
+                .filter_by(user_id=user_id, decision="rejected")
+                .order_by(AIInsight.decided_at.desc())
+                .limit(15)
+                .all()
+            )
+            if r.type
+        ]
+        # Distinct while keeping order
+        def _dedupe(xs: list[str]) -> list[str]:
+            seen = set()
+            out = []
+            for x in xs:
+                if x not in seen:
+                    seen.add(x)
+                    out.append(x)
+            return out
+
+        accepted_types = _dedupe(accepted_types)
+        rejected_types = _dedupe(rejected_types)
+
         if _OLLAMA_AVAILABLE:
             try:
                 import ollama
-                prompt   = build_prompt(data, name, lang)
+                prompt   = build_prompt(
+                    data,
+                    name,
+                    lang,
+                    accepted_types=accepted_types,
+                    rejected_types=rejected_types,
+                )
                 response = ollama.chat(
                     model="llama3.2",
                     messages=[{"role": "user", "content": prompt}],
@@ -723,6 +923,26 @@ def get_insights():
                     result["business_data"] = data
                     result["plain_tips"]    = generate_plain_tips(data, lang)
                     result["pricing"]       = generate_pricing_suggestions(data, lang)
+
+                    # Save insights and attach IDs
+                    for ins in result.get("insights", []):
+                        ins["id"] = _save_insight(user_id, ins, source="ai")
+
+                    # Ensure pricing + forecast exist in the panel and DB.
+                    existing_types = {ins.get("type") for ins in result.get("insights", []) if ins.get("type")}
+
+                    if "pricing" not in existing_types:
+                        pricing_cards = convert_pricing_suggestions_to_insights(result.get("pricing", []), lang=lang)
+                        for pc in pricing_cards:
+                            pc["id"] = _save_insight(user_id, pc, source="ai")
+                            result.setdefault("insights", []).append(pc)
+
+                    if "forecast" not in existing_types:
+                        forecast_cards = generate_forecast_insights(data, lang=lang)
+                        for fc in forecast_cards:
+                            fc["id"] = _save_insight(user_id, fc, source="ai")
+                            result.setdefault("insights", []).append(fc)
+
                     return jsonify(result)
                 raise ValueError("No JSON in Ollama response")
             except Exception as ai_err:
@@ -733,6 +953,22 @@ def get_insights():
         result["business_data"] = data
         result["plain_tips"]    = generate_plain_tips(data, lang)
         result["pricing"]       = generate_pricing_suggestions(data, lang)
+
+        # Save insights and attach IDs
+        for ins in result.get("insights", []):
+            ins["id"] = _save_insight(user_id, ins, source="rule")
+
+        # Always append pricing + forecast in rule-based fallback.
+        pricing_cards = convert_pricing_suggestions_to_insights(result.get("pricing", []), lang=lang)
+        for pc in pricing_cards:
+            pc["id"] = _save_insight(user_id, pc, source="rule")
+            result.setdefault("insights", []).append(pc)
+
+        forecast_cards = generate_forecast_insights(data, lang=lang)
+        for fc in forecast_cards:
+            fc["id"] = _save_insight(user_id, fc, source="rule")
+            result.setdefault("insights", []).append(fc)
+
         return jsonify(result)
 
     except Exception as e:
@@ -755,6 +991,11 @@ def get_quick_tips():
     try:
         data = gather_business_data(user_id)
         tips = generate_plain_tips(data, lang)
+
+        # Save tips and attach IDs
+        for t in tips:
+            t["id"] = _save_insight(user_id, t, source="rule")
+
         return jsonify({
             "tips":    tips,
             "source":  "rule",
@@ -771,7 +1012,7 @@ def _rule_chat(message: str, data: dict, lang: str = "en") -> str:
     msg = message.lower()
     f   = lambda n: f"NPR {n:,.0f}"
 
-    if lang == "ne":
+    if lang == "np":
         if any(w in msg for w in ["आम्दानी", "कमाई", "revenue", "sale", "earn"]):
             return (f"यो महिना {f(data['month_revenue'])} आम्दानी भयो — "
                     f"{data['transaction_count']} बिक्री। नाफा: {f(data['month_profit'])} ({data['profit_margin']}%)।")
@@ -851,7 +1092,7 @@ def business_chat():
             import ollama
             lang_instruction = (
                 "Reply ENTIRELY in Nepali (Devanagari). Be brief and friendly."
-                if lang == "ne" else
+                if lang == "np" else
                 "Reply in friendly, plain English. Be concise — 3-4 sentences."
             )
             system_prompt = f"""You are an AI business advisor for a small vendor in Nepal.
@@ -889,6 +1130,18 @@ def save_feedback():
     if decision not in ("accepted", "rejected"):
         return jsonify({"error": "decision must be 'accepted' or 'rejected'"}), 422
 
+    insight_id = data.get("id")
+    record = None
+    if insight_id and isinstance(insight_id, int):
+        record = AIInsight.query.filter_by(id=insight_id, user_id=user_id).first()
+
+    if record:
+        record.decision   = decision
+        record.decided_at = datetime.now(timezone.utc)
+        db.session.commit()
+        return jsonify({"ok": True, "id": record.id, "updated": True}), 200
+
+    # Fallback to creating new (for instances where ID wasn't provided or found)
     confidence     = data.get("confidence", "medium")
     confidence_pct = data.get("confidence_pct") or _confidence_pct(confidence)
 

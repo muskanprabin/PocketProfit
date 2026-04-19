@@ -3,6 +3,10 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from extensions import db
 from models import Sale, Inventory, InventoryAlert
 from datetime import date, datetime, timezone
+import os
+import uuid
+from werkzeug.utils import secure_filename
+from flask import current_app
 
 sales_bp = Blueprint("sales", __name__, url_prefix="/api/sales")
 
@@ -179,6 +183,17 @@ def create_sale():
         notes            = data.get("notes", ""),
         transaction_date = data.get("transaction_date") or str(date.today()),
     )
+
+    if "photo" in request.files:
+        photo = request.files["photo"]
+        if photo and photo.filename:
+            upload_dir = os.path.join(current_app.root_path, "static", "uploads")
+            os.makedirs(upload_dir, exist_ok=True)
+            filename = f"{uuid.uuid4().hex}_{secure_filename(photo.filename)}"
+            photo.save(os.path.join(upload_dir, filename))
+            # Use request.host_url to automatically use the correct scheme and host
+            sale.photo_url = f"{request.host_url}static/uploads/{filename}"
+
     db.session.add(sale)
     db.session.commit()
 

@@ -329,19 +329,37 @@ function MiniBar({ data, xKey, yKey, color, h=90 }) {
    MAIN DASHBOARD CONTENT
 ══════════════════════════════════════════════════════════════ */
 function DashContent({ data, user, navigate, greeting, fetchDash }) {
-  const today   = data?.today  || {}
-  const month   = data?.month  || {}
-  const growth  = data?.growth || {}
-  const forecast= data?.forecast || {}
-  const chart7  = data?.chart_7d || []
-  const chart6  = data?.chart_6m || []
-  const products= data?.top_products || []
+  const today = {
+    revenue: data?.today_revenue || 0,
+    profit: data?.today_profit || 0,
+    expenses: data?.today_expenses || 0,
+    net_profit: data?.today_net_profit || 0,
+    sales_count: data?.today_sales_count || 0,
+  }
+  const month = {
+    revenue: data?.month_revenue || 0,
+    profit: data?.month_profit || 0,
+    expenses: data?.month_expenses || 0,
+    net_profit: data?.month_net_profit || 0,
+    margin: data?.month_margin || 0,
+  }
+  const growth = {
+    revenue_growth: data?.revenue_growth,
+    profit_growth: data?.profit_growth,
+    expense_growth: data?.expense_growth,
+  }
+  const forecast = data?.forecast || {}
+  const chart7 = data?.chart_data || []
+  const chart6 = data?.monthly_trend || []
+  const products = data?.top_products || []
   const budgets = data?.budgets || []
-  const alerts  = data?.alerts || []
-  const lowStock= data?.low_stock_count || 0
-  const recent  = data?.recent_sales || []
-  const expBreak= data?.expense_breakdown || []
-  const progress= data?.month_progress || 0
+  const alerts = data?.alerts || []
+  const lowStock = data?.low_stock_count || 0
+  const recent = data?.recent_sales || []
+  const expBreak = data?.expense_breakdown || []
+  const daysElapsed = data?.days_elapsed || 0
+  const daysInMonth = data?.days_in_month || 30
+  const progress = daysInMonth > 0 ? daysElapsed / daysInMonth : 0
 
   const [chartMetric, setChartMetric] = useState('revenue')
   const [trendMetric, setTrendMetric] = useState('revenue')
@@ -351,6 +369,18 @@ function DashContent({ data, user, navigate, greeting, fetchDash }) {
   const totalSpent  = budgets.reduce((s,b)=>s+(b.spent||0),0)
   const budgetPct   = totalBudget>0 ? Math.min((totalSpent/totalBudget)*100,100) : 0
   const overBudget  = budgets.filter(b=>b.spent>b.monthly_limit)
+
+  // Business Health Score
+  const marginScore = Math.min(Math.max(month.margin || 0, 0), 30)
+  const growthScore = Math.min(Math.max((growth.revenue_growth || 0) / 2, -10), 10)
+  let baseScore = 50 + marginScore + growthScore
+  if (totalBudget > 0) {
+    if (totalSpent > totalBudget) baseScore -= 10
+    else if (totalSpent < totalBudget * 0.8) baseScore += 10
+  }
+  const healthScore = Math.floor(Math.min(Math.max(baseScore, 0), 100))
+  const healthText  = healthScore >= 80 ? 'Excellent' : healthScore >= 60 ? 'Good' : healthScore >= 40 ? 'Fair' : 'Needs Attention'
+  const healthColor = healthScore >= 80 ? '#A7F3D0' : healthScore >= 60 ? '#FCD34D' : healthScore >= 40 ? '#FDBA74' : '#FDA4AF'
 
   return (
     <div className="fade">
@@ -377,16 +407,30 @@ function DashContent({ data, user, navigate, greeting, fetchDash }) {
             {new Date().toLocaleDateString('en-NP',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}
           </p>
 
-          {/* month progress */}
-          <div style={{maxWidth:340}}>
-            <div style={{display:'flex',justifyContent:'space-between',marginBottom:6}}>
-              <span style={{color:'rgba(255,255,255,.7)',fontSize:11,fontWeight:600}}>Month Progress</span>
-              <span style={{color:'rgba(255,255,255,.7)',fontSize:11}}>{Math.round(progress*100)}%</span>
+          {/* month progress & health score */}
+          <div style={{display:'flex', gap:30, flexWrap:'wrap'}}>
+            <div style={{flex:1, minWidth:200, maxWidth:340}}>
+              <div style={{display:'flex',justifyContent:'space-between',marginBottom:6}}>
+                <span style={{color:'rgba(255,255,255,.7)',fontSize:11,fontWeight:600}}>Month Progress</span>
+                <span style={{color:'rgba(255,255,255,.7)',fontSize:11}}>{Math.round(progress*100)}%</span>
+              </div>
+              <div style={{height:5,background:'rgba(255,255,255,.15)',borderRadius:99,overflow:'hidden'}}>
+                <div style={{width:`${progress*100}%`,height:'100%',
+                  background:'linear-gradient(90deg,#5EEAD4,#A7F3D0)',
+                  borderRadius:99,transition:'width 1s ease'}} />
+              </div>
             </div>
-            <div style={{height:5,background:'rgba(255,255,255,.15)',borderRadius:99,overflow:'hidden'}}>
-              <div style={{width:`${progress*100}%`,height:'100%',
-                background:'linear-gradient(90deg,#5EEAD4,#A7F3D0)',
-                borderRadius:99,transition:'width 1s ease'}} />
+
+            <div style={{flex:1, minWidth:200, maxWidth:340}}>
+              <div style={{display:'flex',justifyContent:'space-between',marginBottom:6}}>
+                <span style={{color:'rgba(255,255,255,.7)',fontSize:11,fontWeight:600}}>Business Health Score</span>
+                <span style={{color:healthColor,fontSize:11,fontWeight:700}}>{healthScore}/100 ({healthText})</span>
+              </div>
+              <div style={{height:5,background:'rgba(255,255,255,.15)',borderRadius:99,overflow:'hidden'}}>
+                <div style={{width:`${healthScore}%`,height:'100%',
+                  background:`linear-gradient(90deg,${healthColor},${healthColor}DD)`,
+                  borderRadius:99,transition:'width 1s ease'}} />
+              </div>
             </div>
           </div>
         </div>

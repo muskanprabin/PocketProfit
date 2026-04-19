@@ -131,7 +131,7 @@ export default function VendorProfilePage() {
   const [stats, setStats] = useState(null)
 
   /* Language preference */
-  const [lang,     setLang]     = useState('en')   // 'en' | 'ne'
+  const [lang,     setLang]     = useState('en')   // 'en' | 'np'
   const [langSaving, setLangSaving] = useState(false)
 
   useEffect(() => {
@@ -189,7 +189,7 @@ export default function VendorProfilePage() {
     setLangSaving(true)
     try {
       await api.put('/api/profile/preferences', { language: newLang })
-      toast.success(newLang === 'ne' ? 'भाषा सेभ भयो! 🇳🇵' : 'Language saved!')
+      toast.success(newLang === 'np' ? 'भाषा सेभ भयो! 🇳🇵' : 'Language saved!')
     } catch {
       toast.error('Failed to save language preference')
     } finally { setLangSaving(false) }
@@ -439,7 +439,7 @@ export default function VendorProfilePage() {
             <div style={{display:'flex',gap:12,flexWrap:'wrap'}}>
               {[
                 { code:'en', flag:'🇬🇧', label:'English',   sub:'English'    },
-                { code:'ne', flag:'🇳🇵', label:'नेपाली',    sub:'Nepali'     },
+                { code:'np', flag:'🇳🇵', label:'नेपाली',    sub:'Nepali'     },
               ].map(l => {
                 const active = lang === l.code
                 return (
@@ -480,7 +480,7 @@ export default function VendorProfilePage() {
             </div>
 
             <p style={{margin:'14px 0 0',fontSize:11,color:C.textSoft,lineHeight:1.6}}>
-              {lang === 'ne'
+              {lang === 'np'
                 ? '✅ AI सुझाव र सल्लाहहरू नेपाली भाषामा देखाइनेछ।'
                 : '✅ AI tips and insights will be shown in English.'}
             </p>

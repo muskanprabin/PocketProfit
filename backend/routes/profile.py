@@ -60,6 +60,11 @@ def update_profile():
             return jsonify({"error": "Email already in use"}), 409
         user.email = email
 
+    if "language" in data:
+        lang = data["language"].strip().lower()
+        if lang in ("en", "np"):
+            user.language = lang
+
     db.session.commit()
     return jsonify({
         "message":       "Profile updated",
@@ -111,9 +116,9 @@ def update_preferences():
 
     # Language preference
     if "language" in data:
-        lang = data["language"]
-        if lang not in ("en", "ne"):
-            return jsonify({"error": "language must be 'en' or 'ne'"}), 422
+        lang = data["language"].strip().lower()
+        if lang not in ("en", "np"):
+            return jsonify({"error": "language must be 'en' or 'np'"}), 422
         user.language = lang
 
     # Notification preferences — merge with existing so partial updates work
